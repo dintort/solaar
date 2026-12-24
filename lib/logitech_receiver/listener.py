@@ -19,6 +19,7 @@ import dataclasses
 import logging
 import queue
 import threading
+import time
 
 from . import base
 from . import exceptions
@@ -47,7 +48,11 @@ class _ThreadedHandle:
         self._handles = [handle]
 
     def _open(self):
-        handle = base.open_path(self.path)
+        try:
+            handle = base.open_path(self.path)
+        except Exception as reason:
+            logger.error("%r failed to open new handle: %s", self, reason)
+            raise exceptions.NoReceiver(reason=reason) from reason
         if handle is None:
             logger.error("%r failed to open new handle", self)
         else:
@@ -65,11 +70,14 @@ class _ThreadedHandle:
     def close(self):
         if self._local:
             self._local = None
-            handles, self._handles = self._handles, []
-            if logger.isEnabledFor(logging.DEBUG):
-                logger.debug("%r closing %s", self, handles)
-            for h in handles:
-                base.close(h)
+            with base.acquire_timeout(base.handle_lock(self), self, 10.0) as is_acquired:
+                if not is_acquired:
+                    return
+                handles, self._handles = self._handles, []
+                if logger.isEnabledFor(logging.DEBUG):
+                    logger.debug("%r closing %s", self, handles)
+                for h in handles:
+                    base.close(h)
 
     @property
     def notifications_hook(self):
@@ -89,15 +97,17 @@ class _ThreadedHandle:
             except Exception:
                 return self._open()
         else:
-            return -1
+            raise exceptions.NoReceiver(reason="handle is closed")
 
     __int__ = __index__
 
     def __str__(self):
         if self._local:
-            return str(int(self))
-        else:
-            return "None"
+            try:
+                return str(int(self))
+            except exceptions.NoReceiver:
+                pass
+        return "None"
 
     def __repr__(self):
         return f"<_ThreadedHandle({self.path})>"
@@ -113,6 +123,9 @@ class _ThreadedHandle:
 # is signalled to stop, it would take a while for it to acknowledge it.
 # Forcibly closing the file handle on another thread does _not_ interrupt the read on Linux systems.
 _EVENT_READ_TIMEOUT = 1.0  # in seconds
+
+_START_ATTEMPT_COUNT = 30
+_START_RETRY_DELAY_SECONDS = 1.0
 
 
 class EventsListener(threading.Thread):
@@ -138,11 +151,7 @@ class EventsListener(threading.Thread):
         self.receiver.handle = _ThreadedHandle(self, self.receiver.path, self.receiver.handle)
         if logger.isEnabledFor(logging.INFO):
             logger.info("started with %s (%d)", self.receiver, int(self.receiver.handle))
-        self.has_started()
-
-        if self.receiver.isDevice:  # ping (wired or BT) devices to see if they are really online
-            if self.receiver.ping():
-                self.receiver.changed(active=True, reason="initialization")
+        self._start_with_retries()
 
         while self._active:
             if self._queued_notifications.empty():
@@ -165,6 +174,28 @@ class EventsListener(threading.Thread):
 
         del self._queued_notifications
         self.has_stopped()
+
+    def _start_receiver(self, is_last_attempt):
+        self.has_started()
+        if self._active and self.receiver.isDevice:  # ping (wired or BT) devices to see if they are really online
+            if self.receiver.ping(is_no_receiver_raised=not is_last_attempt):
+                self.receiver._active = None  # ensure that settings are pushed
+                self.receiver.changed(active=True, reason="initialization")
+
+    def _start_with_retries(self):
+        for attempt in range(1, _START_ATTEMPT_COUNT + 1):
+            try:
+                self._start_receiver(is_last_attempt=attempt == _START_ATTEMPT_COUNT)
+                return
+            except exceptions.NoReceiver as e:
+                logger.warning("%s: start attempt %d/%d failed: %s", self.receiver.name, attempt, _START_ATTEMPT_COUNT, e)
+            if not self._active:
+                return
+            if attempt < _START_ATTEMPT_COUNT:
+                time.sleep(_START_RETRY_DELAY_SECONDS)
+        logger.error("%s: failed to start, closing", self.receiver.name)
+        self.receiver.close()
+        self.stop()
 
     def stop(self):
         """Tells the listener to stop as soon as possible."""

@@ -444,7 +444,7 @@ def write(handle, devnumber, data, long_message=False):
 
     :raises NoReceiver: if the receiver is no longer available, i.e. has
     been physically removed from the machine, or the kernel driver has been
-    unloaded. The handle will be closed automatically.
+    unloaded. The caller must close the handle.
     """
     # the data is padded to either 5 or 18 bytes
     assert data is not None
@@ -479,7 +479,6 @@ def write(handle, devnumber, data, long_message=False):
         hidapi.write(ihandle, wdata)
     except Exception as reason:
         logger.error("write failed, assuming handle %r no longer available", handle)
-        close(handle)
         raise exceptions.NoReceiver(reason=reason) from reason
 
 
@@ -509,7 +508,6 @@ def write_centurion_cpl(handle, layer3_payload, flags=0x00):
         hidapi.write(ihandle, wdata)
     except Exception as reason:
         logger.error("write failed, assuming handle %r no longer available", handle)
-        close(handle)
         raise exceptions.NoReceiver(reason=reason) from reason
 
 
@@ -524,7 +522,7 @@ def read(handle, timeout=DEFAULT_TIMEOUT):
 
     :raises NoReceiver: if the receiver is no longer available, i.e. has
     been physically removed from the machine, or the kernel driver has been
-    unloaded. The handle will be closed automatically.
+    unloaded. The caller must close the handle.
     """
     reply = _read(handle, timeout)
     if reply:
@@ -562,7 +560,7 @@ def _read(handle, timeout) -> tuple[int, int, bytes]:
 
     :raises NoReceiver: if the receiver is no longer available, i.e. has
     been physically removed from the machine, or the kernel driver has been
-    unloaded. The handle will be closed automatically.
+    unloaded. The caller must close the handle.
     """
     ihandle = int(handle)
     is_centurion = ihandle in _centurion_handles
@@ -573,7 +571,6 @@ def _read(handle, timeout) -> tuple[int, int, bytes]:
         data = hidapi.read(ihandle, read_size, timeout)
     except Exception as reason:
         logger.warning("read failed, assuming handle %r no longer available", handle)
-        close(handle)
         raise exceptions.NoReceiver(reason=reason) from reason
 
     if data and is_centurion and ord(data[:1]) in _CENTURION_REPORT_IDS:
@@ -648,7 +645,7 @@ def acquire_timeout(lock, handle, timeout):
     result = lock.acquire(timeout=timeout)
     try:
         if not result:
-            logger.error("lock on handle %d not acquired, probably due to timeout", int(handle))
+            logger.error("lock on handle %r not acquired, probably due to timeout", handle)
         yield result
     finally:
         if result:
@@ -686,7 +683,10 @@ def request(
     :param params: parameters for the feature call, 3 to 16 bytes.
     :returns: the reply data, or ``None`` if some error occurred. or no reply expected
     """
-    with acquire_timeout(handle_lock(handle), handle, 10.0):
+    with acquire_timeout(handle_lock(handle), handle, 10.0) as is_acquired:
+        if not is_acquired:
+            return None
+
         assert isinstance(request_id, int)
         if (devnumber != 0xFF or protocol >= 2.0) and request_id < 0x8000:
             # Always set the most significant bit (8) in SoftwareId,
@@ -706,9 +706,9 @@ def request(
             params = b""
         request_data = struct.pack("!H", request_id) + params
 
-        ihandle = int(handle)
         notifications_hook = getattr(handle, "notifications_hook", None)
         try:
+            ihandle = int(handle)
             _read_input_buffer(handle, ihandle, notifications_hook)
         except exceptions.NoReceiver:
             logger.warning("device or receiver disconnected")
@@ -807,10 +807,14 @@ def ping(handle, devnumber, long_message: bool = False):
     """
     if logger.isEnabledFor(logging.DEBUG):
         logger.debug("(%s) pinging device %d", handle, devnumber)
-    with acquire_timeout(handle_lock(handle), handle, 10.0):
+    with acquire_timeout(handle_lock(handle), handle, 10.0) as is_acquired:
+        if not is_acquired:
+            return None
+
         notifications_hook = getattr(handle, "notifications_hook", None)
         try:
-            _read_input_buffer(handle, int(handle), notifications_hook)
+            ihandle = int(handle)
+            _read_input_buffer(handle, ihandle, notifications_hook)
         except exceptions.NoReceiver:
             logger.warning("device or receiver disconnected")
             return
@@ -819,7 +823,7 @@ def ping(handle, devnumber, long_message: bool = False):
         sw_id = _get_next_sw_id()
         request_id = 0x0010 | sw_id  # was 0x0018 | getrandbits(3)
         request_data = struct.pack("!HBBB", request_id, 0, 0, getrandbits(8))
-        write(int(handle), devnumber, request_data, long_message)
+        write(ihandle, devnumber, request_data, long_message)
 
         request_started = time()  # we consider timeout from this point
         delta = 0
@@ -877,7 +881,6 @@ def _read_input_buffer(handle, ihandle, notifications_hook):
             data = hidapi.read(ihandle, read_size, 0)
         except Exception as reason:
             logger.error("read failed, assuming receiver %s no longer available", handle)
-            close(handle)
             raise exceptions.NoReceiver(reason=reason) from reason
 
         if data:

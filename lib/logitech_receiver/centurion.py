@@ -429,6 +429,10 @@ class CenturionReceiver:
         # before a child device can be added under it.
         self.changed(alert=Alert.NONE)
 
+        replaced_device = self._devices.pop(1, None)
+        if replaced_device is not None:
+            replaced_device.close()
+
         # Create child Device with receiver=self, number=1
         pairing_info = {
             "wpid": self.product_id,
