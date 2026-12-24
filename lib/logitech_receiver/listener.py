@@ -175,17 +175,17 @@ class EventsListener(threading.Thread):
         del self._queued_notifications
         self.has_stopped()
 
-    def _start_receiver(self):
+    def _start_receiver(self, is_last_attempt):
         self.has_started()
         if self._active and self.receiver.isDevice:  # ping (wired or BT) devices to see if they are really online
-            if self.receiver.ping():
+            if self.receiver.ping(is_no_receiver_raised=not is_last_attempt):
                 self.receiver._active = None  # ensure that settings are pushed
                 self.receiver.changed(active=True, reason="initialization")
 
     def _start_with_retries(self):
         for attempt in range(1, _START_ATTEMPT_COUNT + 1):
             try:
-                self._start_receiver()
+                self._start_receiver(is_last_attempt=attempt == _START_ATTEMPT_COUNT)
                 return
             except exceptions.NoReceiver as e:
                 logger.warning("%s: start attempt %d/%d failed: %s", self.receiver.name, attempt, _START_ATTEMPT_COUNT, e)

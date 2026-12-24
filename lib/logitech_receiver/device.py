@@ -996,9 +996,12 @@ class Device:
         if cent_state and cent_state.protocol_version:
             self._centurion_protocol = cent_state.protocol_version
 
-    def ping(self):
+    def ping(self, is_no_receiver_raised=False):
         """Checks if the device is online and present, returns True of False.
-        Some devices are integral with their receiver but may not be present even if the receiver responds to ping."""
+        Some devices are integral with their receiver but may not be present even if the receiver responds to ping.
+
+        :raises NoReceiver: if is_no_receiver_raised and the ping could not be sent or its reply could not be read.
+        """
         if self.centurion and self.receiver and not self.handle:
             # Centurion child: first check if dongle is reachable
             handle = self.receiver.handle
@@ -1006,6 +1009,8 @@ class Device:
                 protocol = self.low_level.ping(handle, 0xFF, long_message=True)
             except exceptions.NoReceiver:
                 self.online = False
+                if is_no_receiver_raised:
+                    raise
                 return False
             if protocol:
                 self._record_ping_protocol(handle, protocol)
@@ -1028,6 +1033,9 @@ class Device:
         try:
             protocol = self.low_level.ping(handle, self.number, long_message=long)
         except exceptions.NoReceiver:  # if ping fails, device is offline
+            if is_no_receiver_raised:
+                self.online = False
+                raise
             protocol = None
         self.online = protocol is not None and self.present
         if protocol:

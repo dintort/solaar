@@ -196,7 +196,7 @@ class DirectDeviceMock(ReceiverMock):
         self._active = None
         self.active_before_changed = []
 
-    def ping(self):
+    def ping(self, is_no_receiver_raised=False):
         return True
 
     def changed(self, active, reason):
@@ -243,3 +243,44 @@ def test_centurion_receiver_closes_replaced_device():
     assert current_device is not replaced_device
     assert len(open_devices) == 1
     assert open_devices[0] is current_device
+
+
+@pytest.mark.parametrize("rejected_ping_count, expected_changed_count", [(0, 1), (2, 1), (100, 0)])
+def test_events_listener_retries_rejected_ping(monkeypatch, rejected_ping_count, expected_changed_count):
+    monkeypatch.setattr(base, "hidapi", HidapiMock())
+    monkeypatch.setattr(listener, "_START_RETRY_DELAY_SECONDS", 0)
+    low_level = mock.Mock()
+    low_level.ping.return_value = 4.5
+    low_level.close = base.close
+    device_info = SimpleNamespace(
+        path="path", product_id="C356", hidpp_short=True, hidpp_long=True, centurion=False, bus_id=3, serial=""
+    )
+    direct_device = device.Device(low_level, None, None, True, handle=1000, device_info=device_info)
+    direct_device.changed = mock.Mock()
+    rejections = [exceptions.NoReceiver(reason="write failed")] * rejected_ping_count
+    low_level.ping.side_effect = rejections + [4.5]
+    events_listener = listener.EventsListener(direct_device, lambda _notification: None)
+    is_open_while_reading = []
+
+    def stop_listener(_handle, _timeout):
+        is_open_while_reading.append(bool(direct_device.handle))
+        events_listener.stop()
+
+    monkeypatch.setattr(base, "read", stop_listener)
+    events_listener.start()
+    events_listener.join(timeout=5)
+    direct_device.close()
+
+    assert direct_device.changed.call_count == expected_changed_count
+    assert direct_device.online == bool(expected_changed_count)
+    assert is_open_while_reading == [True]
+
+
+def test_device_ping_reports_offline_when_write_rejected():
+    low_level = mock.Mock()
+    low_level.ping.side_effect = exceptions.NoReceiver(reason="write failed")
+    device_mock = mock.Mock(centurion=False, handle=1000, low_level=low_level)
+
+    assert device.Device.ping(device_mock) is False
+    with pytest.raises(exceptions.NoReceiver):
+        device.Device.ping(device_mock, is_no_receiver_raised=True)
