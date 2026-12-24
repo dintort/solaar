@@ -153,10 +153,6 @@ class EventsListener(threading.Thread):
             logger.info("started with %s (%d)", self.receiver, int(self.receiver.handle))
         self._start_with_retries()
 
-        if self._active and self.receiver.isDevice:  # ping (wired or BT) devices to see if they are really online
-            if self.receiver.ping():
-                self.receiver.changed(active=True, reason="initialization")
-
         while self._active:
             if self._queued_notifications.empty():
                 try:
@@ -179,10 +175,17 @@ class EventsListener(threading.Thread):
         del self._queued_notifications
         self.has_stopped()
 
+    def _start_receiver(self):
+        self.has_started()
+        if self._active and self.receiver.isDevice:  # ping (wired or BT) devices to see if they are really online
+            if self.receiver.ping():
+                self.receiver._active = None  # ensure that settings are pushed
+                self.receiver.changed(active=True, reason="initialization")
+
     def _start_with_retries(self):
         for attempt in range(1, _START_ATTEMPT_COUNT + 1):
             try:
-                self.has_started()
+                self._start_receiver()
                 return
             except exceptions.NoReceiver as e:
                 logger.warning("%s: start attempt %d/%d failed: %s", self.receiver.name, attempt, _START_ATTEMPT_COUNT, e)

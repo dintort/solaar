@@ -1,10 +1,12 @@
 import threading
 
+from types import SimpleNamespace
 from unittest import mock
 
 import pytest
 
 from logitech_receiver import base
+from logitech_receiver import centurion
 from logitech_receiver import device
 from logitech_receiver import exceptions
 from logitech_receiver import listener
@@ -184,3 +186,60 @@ def test_centurion_bridge_request_skipped_when_lock_not_acquired(monkeypatch):
 
     assert device.Device.centurion_bridge_request(centurion_device, 1, no_reply=True) is None
     assert hidapi_mock.written_handles == []
+
+
+class DirectDeviceMock(ReceiverMock):
+    isDevice = True
+
+    def __init__(self):
+        super().__init__()
+        self._active = None
+        self.active_before_changed = []
+
+    def ping(self):
+        return True
+
+    def changed(self, active, reason):
+        self.active_before_changed.append(self._active)
+        self._active = active
+        if len(self.active_before_changed) == 1:
+            raise exceptions.NoReceiver(reason="write failed")
+
+
+def test_events_listener_retries_direct_device_activation(monkeypatch):
+    monkeypatch.setattr(base, "hidapi", HidapiMock())
+    monkeypatch.setattr(listener, "_START_RETRY_DELAY_SECONDS", 0)
+    direct_device = DirectDeviceMock()
+    events_listener = listener.EventsListener(direct_device, lambda _notification: None)
+    events_listener.has_stopped = mock.Mock()
+
+    def stop_listener(_handle, _timeout):
+        events_listener.stop()
+
+    monkeypatch.setattr(base, "read", stop_listener)
+    events_listener.start()
+    events_listener.join(timeout=5)
+    direct_device.close()
+
+    assert direct_device.active_before_changed == [None, None]
+    events_listener.has_stopped.assert_called_once()
+
+
+def test_centurion_receiver_closes_replaced_device():
+    low_level = mock.Mock()
+    low_level.request.return_value = None
+    low_level.ping.return_value = None
+    low_level.find_paired_node.return_value = None
+    device_info = SimpleNamespace(path="path", product_id="0AF7", product="headset")
+    centurion_receiver = centurion.CenturionReceiver(low_level, 1000, device_info)
+
+    centurion_receiver.notify_devices()
+    replaced_device = centurion_receiver[1]
+    centurion_receiver.notify_devices()
+    current_device = centurion_receiver[1]
+    open_devices = [d for d in device.Device.instances if d.receiver is centurion_receiver]
+    centurion_receiver.close()
+
+    assert current_device is not replaced_device
+    assert len(open_devices) == 1
+    assert open_devices[0] is current_device
