@@ -1,0 +1,35 @@
+from unittest import mock
+
+import pytest
+
+from solaar import dbus
+
+
+@pytest.fixture(autouse=True)
+def restore_callbacks(monkeypatch):
+    monkeypatch.setattr(dbus, "_resume_callback", None)
+    monkeypatch.setattr(dbus, "_suspend_callback", None)
+
+
+def test_watch_suspend_resume_without_bus(monkeypatch):
+    monkeypatch.setattr(dbus, "bus", None)
+
+    dbus.watch_suspend_resume(mock.Mock(), mock.Mock())
+
+
+@pytest.mark.parametrize(
+    "on_resume_callback, on_suspend_callback, expected_receiver_count",
+    [
+        (None, None, 0),
+        (mock.Mock(), None, 1),
+        (None, mock.Mock(), 1),
+        (mock.Mock(), mock.Mock(), 1),
+    ],
+)
+def test_watch_suspend_resume_with_bus(monkeypatch, on_resume_callback, on_suspend_callback, expected_receiver_count):
+    bus_mock = mock.Mock()
+    monkeypatch.setattr(dbus, "bus", bus_mock)
+
+    dbus.watch_suspend_resume(on_resume_callback, on_suspend_callback)
+
+    assert bus_mock.add_signal_receiver.call_count == expected_receiver_count
